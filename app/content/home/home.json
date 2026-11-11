@@ -2,7 +2,7 @@
   "aboutMe": [
     "A {{AGE}} year old full stack developer from Germany.",
     "I have over {{EXPERIENCE}} years of experience in various programming languages, tools and tech-stacks.",
-    "Projects I have worked on include ChatBots, WebApps, cross-platform mobile and desktop Apps, REST APIs and more.",
+    "Projects I have worked on include ChatBots, WebApps, cross-platform mobile and desktop Apps, REST APIs and much more.",
     "I am always eager to learn new things, take on bigger challenges, and improve my skills."
   ],
   "socialButtons": [
@@ -16,7 +16,7 @@
     {
       "slug": "noriskclient",
       "name": "NoRisk Client",
-      "description": "NoRisk Client is a custom Minecraft Client and launcher with cosmetics, minigames, hosted worlds and more!",
+      "description": "NoRisk Client is a custom Minecraft Client and launcher with over 35k daily active users, performance boost, cosmetics, minigames, hosted worlds and more!",
       "longDescription": "NoRisk Client is a custom Minecraft Client. It provides an extensive set of features e.g. securely hosting singleplayer worlds publicly via a custom proxy, play minigames like tetris against other players and useful in-game HUD overlays.",
       "image": "/content/projects/noriskclient/icon.png",
       "tags": ["Kotlin", "Java", "Rust", "Go", "Dart"],
@@ -37,14 +37,14 @@
           "type": "issues",
           "iconUrl": null,
           "label": "Issues",
-          "url": "https://github.com/NoRiskClient/issues/issues"
+          "url": "https://norisk.gg/issues"
         }
       ]
     },
     {
       "slug": "galayxbot",
       "name": "GalaxyBot",
-      "description": "GalaxyBot is a Discord Bot with over 6M users centered around support systems and advanced team management.",
+      "description": "GalaxyBot is a Discord Bot with over 7M users centered around support systems and advanced team management.",
       "image": "/content/projects/galaxybot/icon.png",
       "tags": ["DiscordJS", "TypeScript", "Next.js", "Vue"],
       "buttons": [
