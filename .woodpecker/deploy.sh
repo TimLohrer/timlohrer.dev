@@ -10,7 +10,7 @@ gh() { curl -s -H "Authorization: Bearer $GITHUB_TOKEN" "https://api.github.com/
 
 start=$(now)
 published=$(cat .t-publish 2>/dev/null || echo "$start")
-stage "🔨 Build" "✅ $(dur $((published - CI_PIPELINE_STARTED)))"
+stage "Build" "$(dur $((published - CI_PIPELINE_STARTED)))"
 
 # the tests ran on the pull request, not here: their time is the gap between its pending and success status
 pr=$(gh "commits/$CI_COMMIT_SHA/pulls" | jq -r '.[0] // empty | "\(.number) \(.head.sha)"')
@@ -21,10 +21,12 @@ if [ -n "$pr" ]; then
         ($s | map(select(.state == "pending" and .created_at <= $ok.created_at)) | max_by(.created_at)) as $p
         | if $p == null then empty else ($ok.created_at | fromdateiso8601) - ($p.created_at | fromdateiso8601) end
       end')
-  [ -n "$tests" ] && stage "🧪 Tests" "✅ $(dur "$tests") · PR #${pr%% *}"
+  [ -n "$tests" ] && stage "Tests" "$(dur "$tests")"
+  link "PR #${pr%% *}" "https://github.com/$CI_REPO/pull/${pr%% *}"
 fi
-stage "📦 Publish" "✅ $(dur $((start - published)))"
-stage "🚀 Deploy" "⏳ running"
+stage "Publish" "$(dur $((start - published)))"
+stage "Deploy" "running"
+state running "deploying"
 send
 
 # downtime: polls the site every second until the deploy is done and the site answers again (gives up after 2 min)
@@ -71,19 +73,19 @@ wait $monitor
 
 downtime=$(cat .downtime 2>/dev/null)
 case $downtime in
-  *+) stage "⏱️ Downtime" "❌ still down after $(dur "${downtime%+}")" ;;
-  0) stage "⏱️ Downtime" "✅ none" ;;
+  *+) stage "Downtime" "still down after $(dur "${downtime%+}")" ;;
+  0) stage "Downtime" "none" ;;
   "") ;;
-  *) stage "⏱️ Downtime" "⚠️ ~$(dur "$downtime")" ;;
+  *) stage "Downtime" "~$(dur "$downtime")" ;;
 esac
 
 if [ "$ok" = true ] && [ "${downtime%+}" = "$downtime" ]; then
-  stage "🚀 Deploy" "✅ $took"
-  stage "🏷️ Release" "⏳ creating"
+  stage "Deploy" "$took"
+  state running "releasing"
   send
 else
-  stage "🚀 Deploy" "❌ failed after $took"
-  color failure
+  stage "Deploy" "failed after $took"
+  state failure "deploy failed"
   send
   exit 1
 fi
