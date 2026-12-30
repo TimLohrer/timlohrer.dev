@@ -113,3 +113,21 @@ steps:
         jq -n --arg v "$v" --arg sha "$${CI_COMMIT_SHA}" '{tag_name: $v, name: $v, target_commitish: $sha, generate_release_notes: true}'
         | curl -fsS -X POST -H "Authorization: Bearer $${GITHUB_TOKEN}" -H 'Content-Type: application/json'
         "https://api.github.com/repos/$${CI_REPO}/releases" -d @- | jq -r .html_url
+
+  # no depends_on: waits for every step above, and runs only if one of them failed
+  - name: discord
+    image: alpine:3
+    when:
+      - status: [failure]
+    environment:
+      WEBHOOK:
+        from_secret: discord_webhook
+    commands:
+      - apk add -q --no-cache curl jq
+      - |
+        where="$${CI_COMMIT_BRANCH}"
+        [ "$${CI_PIPELINE_EVENT}" = pull_request ] && where="PR #$${CI_COMMIT_PULL_REQUEST} ($${CI_COMMIT_SOURCE_BRANCH})"
+        jq -n --arg title "$${CI_REPO_NAME}: $${CI_WORKFLOW_NAME} failed" --arg url "$${CI_PIPELINE_URL}" \
+          --arg desc "$(printf '%s\n%s · %s' "$(echo "$${CI_COMMIT_MESSAGE}" | head -1)" "$where" "$${CI_COMMIT_AUTHOR}")" \
+          '{embeds: [{title: $title, url: $url, description: $desc, color: 15158332}]}' \
+        | curl -sf -H 'Content-Type: application/json' -d @- "$WEBHOOK"
