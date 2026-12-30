@@ -1,0 +1,68 @@
+# Woodpecker CI (ci.timlohrer.dev). GitHub shows this workflow as the check "ci/woodpecker/pr/build" on pull requests;
+# v5 only accepts PRs where it is green.
+# Pull request: build the images on the host's Docker, push nothing.
+# Push to v5: also push to ghcr.io/timlohrer/<image> (:latest, :<short sha>) and redeploy the Komodo stack
+# "portfolio". Tag v1.2.3: also push :v1.2.3 and :1.2.3, no deploy.
+# Needs the repo marked "trusted" (volumes) and the secrets ghcr_token, komodo_api_key, komodo_api_secret.
+when:
+  - event: pull_request
+  - event: push
+    branch: v5
+  - event: tag
+    ref: refs/tags/v*
+  - event: manual
+
+steps:
+  - name: portfolio
+    image: docker:28-cli
+    depends_on: []
+    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    commands:
+      - docker build -f Dockerfile -t ci/portfolio:$${CI_COMMIT_SHA} .
+      # pull requests only check that it builds; the layers stay in the build cache
+      - if [ "$${CI_PIPELINE_EVENT}" = pull_request ]; then docker rmi ci/portfolio:$${CI_COMMIT_SHA}; fi
+
+  - name: publish
+    image: docker:28-cli
+    depends_on: [portfolio]
+    when:
+      - event: [push, tag, manual]
+    volumes: [/var/run/docker.sock:/var/run/docker.sock]
+    environment:
+      GHCR_TOKEN:
+        from_secret: ghcr_token
+    commands:
+      - echo "$${GHCR_TOKEN}" | docker login ghcr.io -u timlohrer --password-stdin
+      - SHORT=$(echo "$${CI_COMMIT_SHA}" | cut -c1-7)
+      - |
+        for name in portfolio; do
+          tags="$SHORT"
+          [ "$${CI_PIPELINE_EVENT}" = tag ] && tags="$tags $${CI_COMMIT_TAG} $(echo "$${CI_COMMIT_TAG}" | sed 's/^v//')"
+          [ "$${CI_COMMIT_BRANCH}" = v5 ] && [ "$${CI_PIPELINE_EVENT}" != tag ] && tags="$tags latest"
+          for t in $tags; do
+            docker tag "ci/$name:$${CI_COMMIT_SHA}" "ghcr.io/timlohrer/$name:$t"
+            # GHCR sometimes answers "denied" while it creates a new package; a retry goes through
+            ok=; for i in 1 2 3; do docker push "ghcr.io/timlohrer/$name:$t" && ok=1 && break; sleep 10; done
+            [ -n "$ok" ] || exit 1
+          done
+        done
+      - docker logout ghcr.io
+      - docker rmi ci/portfolio:$${CI_COMMIT_SHA}
+
+  - name: deploy
+    image: curlimages/curl:8.11.1
+    depends_on: [publish]
+    when:
+      - event: push
+        branch: v5
+    environment:
+      API_KEY:
+        from_secret: komodo_api_key
+      API_SECRET:
+        from_secret: komodo_api_secret
+    commands:
+      # Komodo pulls the new GHCR images and recreates what changed.
+      - >
+        curl -fsS -X POST https://cd.timlohrer.dev/execute/DeployStack
+        -H 'Content-Type: application/json' -H "X-Api-Key: $${API_KEY}" -H "X-Api-Secret: $${API_SECRET}"
+        -d '{"stack":"portfolio"}'
