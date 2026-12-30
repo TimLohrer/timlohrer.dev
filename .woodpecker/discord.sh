@@ -33,6 +33,22 @@ body() {
     )}]}' $STATE
 }
 
+# pr_tests: adds the PR's button and the time its tests took; they ran on the pull request, not in this pipeline,
+# so the time is the gap between the pending and the success status of its test check. Needs GITHUB_TOKEN.
+pr_tests() {
+  gh() { curl -s -H "Authorization: Bearer $GITHUB_TOKEN" "https://api.github.com/repos/$CI_REPO/$1"; }
+  pr=$(gh "commits/$CI_COMMIT_SHA/pulls" | jq -r '.[0] // empty | "\(.number) \(.head.sha)"')
+  [ -n "$pr" ] || return 0
+  link "PR #${pr%% *}" "https://github.com/$CI_REPO/pull/${pr%% *}"
+  tests=$(gh "commits/${pr#* }/statuses?per_page=100" | jq -r '[.[] | select(.context == "ci/woodpecker/pr/test")] as $s
+    | ($s | map(select(.state == "success")) | max_by(.created_at)) as $ok
+    | if $ok == null then empty else
+        ($s | map(select(.state == "pending" and .created_at <= $ok.created_at)) | max_by(.created_at)) as $p
+        | if $p == null then empty else ($ok.created_at | fromdateiso8601) - ($p.created_at | fromdateiso8601) end
+      end')
+  [ -z "$tests" ] || stage "Tests" "$(dur "$tests")"
+}
+
 if [ ! -f $STATE ]; then
   echo '{"stages":[],"links":[],"color":15105570,"headline":"running"}' > $STATE
   link "Pipeline #$CI_PIPELINE_NUMBER" "$CI_PIPELINE_URL"

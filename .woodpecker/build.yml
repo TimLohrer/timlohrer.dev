@@ -52,17 +52,45 @@ steps:
       - echo "v$major.$minor.$patch$suffix" > .release-version
       - echo "next version $(cat .release-version), PR labels [$labels]"
 
+  - name: announce
+    image: alpine:3
+    depends_on: [version]
+    when:
+      - event: [push, manual]
+    environment:
+      GITHUB_TOKEN:
+        from_secret: github_token
+      WEBHOOK:
+        from_secret: discord_webhook
+    commands:
+      - apk add -q --no-cache curl jq
+      - |
+        . .woodpecker/discord.sh
+        stage "Build" "running"
+        pr_tests
+        state running "building"
+        send
+
   - name: publish
     image: docker:28-cli
-    depends_on: [portfolio, version]
+    depends_on: [portfolio, version, announce]
     when:
       - event: [push, manual]
     volumes: [/var/run/docker.sock:/var/run/docker.sock]
     environment:
       GHCR_TOKEN:
         from_secret: ghcr_token
+      WEBHOOK:
+        from_secret: discord_webhook
     commands:
       - date +%s > .t-publish
+      - apk add -q --no-cache curl jq
+      - |
+        . .woodpecker/discord.sh
+        stage "Build" "$(dur $(($(cat .t-publish) - CI_PIPELINE_STARTED)))"
+        stage "Publish" "running"
+        state running "publishing"
+        send
       - echo "$${GHCR_TOKEN}" | docker login ghcr.io -u timlohrer --password-stdin
       - tags="$(echo "$${CI_COMMIT_SHA}" | cut -c1-7)"
       - if [ "$${CI_COMMIT_BRANCH}" = v5 ]; then tags="$tags latest"; fi
@@ -78,6 +106,13 @@ steps:
         done
       - docker logout ghcr.io
       - docker rmi ci/portfolio:$${CI_COMMIT_SHA}
+      - |
+        if [ "$${CI_PIPELINE_EVENT}" != push ]; then
+          . .woodpecker/discord.sh
+          stage "Publish" "$(dur $(($(date +%s) - $(cat .t-publish))))"
+          state success "published"
+          send
+        fi
 
   - name: deploy
     image: alpine:3
@@ -137,12 +172,19 @@ steps:
       WEBHOOK:
         from_secret: discord_webhook
     commands:
-      - if [ -s .discord-msg ]; then echo "The deploy message already shows it."; exit 0; fi
       - apk add -q --no-cache curl jq
       - |
         . .woodpecker/discord.sh
-        if [ "$${CI_PIPELINE_EVENT}" = pull_request ]; then
-          link "PR #$${CI_COMMIT_PULL_REQUEST}" "https://github.com/$${CI_REPO}/pull/$${CI_COMMIT_PULL_REQUEST}"
+        if [ -s .discord-msg ]; then
+          # deploy and release mark their own failure
+          jq -e '.headline | endswith("failed")' $STATE >/dev/null && exit 0
+          failed=$(jq -r 'first(.stages[] | select(.value == "running") | .name) // "pipeline"' $STATE | tr A-Z a-z)
+          edit '.stages |= map(if .value == "running" then .value = "failed" else . end)'
+          state failure "$failed failed"
+        else
+          if [ "$${CI_PIPELINE_EVENT}" = pull_request ]; then
+            link "PR #$${CI_COMMIT_PULL_REQUEST}" "https://github.com/$${CI_REPO}/pull/$${CI_COMMIT_PULL_REQUEST}"
+          fi
+          state failure "$${CI_WORKFLOW_NAME} failed"
         fi
-        state failure "$${CI_WORKFLOW_NAME} failed"
         send
