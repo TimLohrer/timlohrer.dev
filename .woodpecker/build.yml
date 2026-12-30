@@ -62,6 +62,7 @@ steps:
       GHCR_TOKEN:
         from_secret: ghcr_token
     commands:
+      - date +%s > .t-publish
       - echo "$${GHCR_TOKEN}" | docker login ghcr.io -u timlohrer --password-stdin
       - tags="$(echo "$${CI_COMMIT_SHA}" | cut -c1-7)"
       - if [ "$${CI_COMMIT_BRANCH}" = v5 ]; then tags="$tags latest"; fi
@@ -79,7 +80,7 @@ steps:
       - docker rmi ci/portfolio:$${CI_COMMIT_SHA}
 
   - name: deploy
-    image: curlimages/curl:8.11.1
+    image: alpine:3
     depends_on: [publish]
     when:
       - event: push
@@ -89,12 +90,17 @@ steps:
         from_secret: komodo_api_key
       API_SECRET:
         from_secret: komodo_api_secret
+      GITHUB_TOKEN:
+        from_secret: github_token
+      WEBHOOK:
+        from_secret: discord_webhook
+      STACK: portfolio
+      SITE: https://timlohrer.dev
     commands:
-      # Komodo pulls the new GHCR images and recreates what changed.
-      - >
-        curl -fsS -X POST https://cd.timlohrer.dev/execute/DeployStack
-        -H 'Content-Type: application/json' -H "X-Api-Key: $${API_KEY}" -H "X-Api-Secret: $${API_SECRET}"
-        -d '{"stack":"portfolio"}'
+      - apk add -q --no-cache curl jq
+      # Komodo pulls the new GHCR images and recreates what changed; the script waits for the result and reports
+      # build, tests, publish, deploy and downtime in one Discord message
+      - sh .woodpecker/deploy.sh
 
   - name: release
     image: alpine:3
@@ -105,14 +111,22 @@ steps:
     environment:
       GITHUB_TOKEN:
         from_secret: github_token
+      WEBHOOK:
+        from_secret: discord_webhook
     commands:
       - apk add -q curl jq
       - v=$(cat .release-version)
       # creates the tag on this commit; GitHub writes the notes from the PRs merged since the last release
-      - >
-        jq -n --arg v "$v" --arg sha "$${CI_COMMIT_SHA}" '{tag_name: $v, name: $v, target_commitish: $sha, generate_release_notes: true}'
-        | curl -fsS -X POST -H "Authorization: Bearer $${GITHUB_TOKEN}" -H 'Content-Type: application/json'
-        "https://api.github.com/repos/$${CI_REPO}/releases" -d @- | jq -r .html_url
+      - |
+        . .woodpecker/discord.sh
+        url=$(jq -n --arg v "$v" --arg sha "$${CI_COMMIT_SHA}" '{tag_name: $v, name: $v, target_commitish: $sha, generate_release_notes: true}' \
+          | curl -fsS -X POST -H "Authorization: Bearer $${GITHUB_TOKEN}" -H 'Content-Type: application/json' \
+            "https://api.github.com/repos/$${CI_REPO}/releases" -d @- | jq -r .html_url)
+        if [ -z "$url" ]; then stage "🏷️ Release" "❌ failed"; color failure; send; exit 1; fi
+        echo "$url"
+        stage "🏷️ Release" "✅ [$v]($url)"
+        color success
+        send
 
   # no depends_on: waits for every step above, and runs only if one of them failed
   - name: discord
@@ -123,6 +137,7 @@ steps:
       WEBHOOK:
         from_secret: discord_webhook
     commands:
+      - if [ -s .discord-msg ]; then echo "The deploy message already shows it."; exit 0; fi
       - apk add -q --no-cache curl jq
       - |
         where="$${CI_COMMIT_BRANCH}"
