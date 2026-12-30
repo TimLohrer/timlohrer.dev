@@ -50,7 +50,7 @@ steps:
           *) patch=$((patch + 1)) ;;
         esac
       - echo "v$major.$minor.$patch$suffix" > .release-version
-      - echo "next version $(cat .release-version) (labels: $labels)"
+      - echo "next version $(cat .release-version), PR labels [$labels]"
 
   - name: publish
     image: docker:28-cli
