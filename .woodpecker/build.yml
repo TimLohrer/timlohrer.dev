@@ -1,15 +1,14 @@
 # Woodpecker CI (ci.timlohrer.dev). GitHub shows this workflow as the check "ci/woodpecker/pr/build" on pull requests;
 # v5 only accepts PRs where it is green.
 # Pull request: build the images on the host's Docker, push nothing.
-# Push to v5: also push to ghcr.io/timlohrer/<image> (:latest, :<short sha>) and redeploy the Komodo stack
-# "portfolio". Tag v1.2.3: also push :v1.2.3 and :1.2.3, no deploy.
-# Needs the repo marked "trusted" (volumes) and the secrets ghcr_token, komodo_api_key, komodo_api_secret.
+# Push to v5 (a merged PR): pick the next version (patch +1; PR label "minor" or "major" bumps that part),
+# push ghcr.io/timlohrer/<image> as :latest, :<short sha> and :<version>, redeploy the Komodo stack "portfolio",
+# then create the GitHub release <version> with notes GitHub generates from the merged PRs.
+# Needs the repo marked "trusted" (volumes) and the secrets ghcr_token, github_token, komodo_api_key, komodo_api_secret.
 when:
   - event: pull_request
   - event: push
     branch: v5
-  - event: tag
-    ref: refs/tags/v*
   - event: manual
 
 steps:
@@ -22,23 +21,53 @@ steps:
       # pull requests only check that it builds; the layers stay in the build cache
       - if [ "$${CI_PIPELINE_EVENT}" = pull_request ]; then docker rmi ci/portfolio:$${CI_COMMIT_SHA}; fi
 
+  - name: version
+    image: alpine:3
+    depends_on: []
+    when:
+      - event: [push, manual]
+    environment:
+      GITHUB_TOKEN:
+        from_secret: github_token
+    commands:
+      # only a merge gets a new version; a manual run just republishes and redeploys
+      - if [ "$${CI_PIPELINE_EVENT}" != push ]; then exit 0; fi
+      - apk add -q curl jq
+      - API="https://api.github.com/repos/$${CI_REPO}"
+      # highest tag like v1.2.3 (a suffix such as -BETA is kept), v0.0.0 if there is none
+      - >
+        last=$(curl -fsS -H "Authorization: Bearer $${GITHUB_TOKEN}" "$API/tags?per_page=100"
+        | jq -r '[.[].name | capture("^v(?<a>[0-9]+)[.](?<b>[0-9]+)[.](?<c>[0-9]+)(?<s>.*)") | [(.a|tonumber), (.b|tonumber), (.c|tonumber), .s]]
+        | sort_by(.[0:3]) | last // [0,0,0,""] | map(tostring) | join(" ")')
+      - set -- $last; major=$1; minor=$2; patch=$3; suffix=$4
+      - >
+        labels=$(curl -fsS -H "Authorization: Bearer $${GITHUB_TOKEN}" "$API/commits/$${CI_COMMIT_SHA}/pulls"
+        | jq -r '[.[0].labels[]?.name] | join(" ")')
+      - |
+        case " $labels " in
+          *" major "*) major=$((major + 1)); minor=0; patch=0 ;;
+          *" minor "*) minor=$((minor + 1)); patch=0 ;;
+          *) patch=$((patch + 1)) ;;
+        esac
+      - echo "v$major.$minor.$patch$suffix" > .release-version
+      - echo "next version $(cat .release-version) (labels: $labels)"
+
   - name: publish
     image: docker:28-cli
-    depends_on: [portfolio]
+    depends_on: [portfolio, version]
     when:
-      - event: [push, tag, manual]
+      - event: [push, manual]
     volumes: [/var/run/docker.sock:/var/run/docker.sock]
     environment:
       GHCR_TOKEN:
         from_secret: ghcr_token
     commands:
       - echo "$${GHCR_TOKEN}" | docker login ghcr.io -u timlohrer --password-stdin
-      - SHORT=$(echo "$${CI_COMMIT_SHA}" | cut -c1-7)
+      - tags="$(echo "$${CI_COMMIT_SHA}" | cut -c1-7)"
+      - if [ "$${CI_COMMIT_BRANCH}" = v5 ]; then tags="$tags latest"; fi
+      - if [ -f .release-version ]; then tags="$tags $(cat .release-version)"; fi
       - |
         for name in portfolio; do
-          tags="$SHORT"
-          [ "$${CI_PIPELINE_EVENT}" = tag ] && tags="$tags $${CI_COMMIT_TAG} $(echo "$${CI_COMMIT_TAG}" | sed 's/^v//')"
-          [ "$${CI_COMMIT_BRANCH}" = v5 ] && [ "$${CI_PIPELINE_EVENT}" != tag ] && tags="$tags latest"
           for t in $tags; do
             docker tag "ci/$name:$${CI_COMMIT_SHA}" "ghcr.io/timlohrer/$name:$t"
             # GHCR sometimes answers "denied" while it creates a new package; a retry goes through
@@ -66,3 +95,21 @@ steps:
         curl -fsS -X POST https://cd.timlohrer.dev/execute/DeployStack
         -H 'Content-Type: application/json' -H "X-Api-Key: $${API_KEY}" -H "X-Api-Secret: $${API_SECRET}"
         -d '{"stack":"portfolio"}'
+
+  - name: release
+    image: alpine:3
+    depends_on: [deploy]
+    when:
+      - event: push
+        branch: v5
+    environment:
+      GITHUB_TOKEN:
+        from_secret: github_token
+    commands:
+      - apk add -q curl jq
+      - v=$(cat .release-version)
+      # creates the tag on this commit; GitHub writes the notes from the PRs merged since the last release
+      - >
+        jq -n --arg v "$v" --arg sha "$${CI_COMMIT_SHA}" '{tag_name: $v, name: $v, target_commitish: $sha, generate_release_notes: true}'
+        | curl -fsS -X POST -H "Authorization: Bearer $${GITHUB_TOKEN}" -H 'Content-Type: application/json'
+        "https://api.github.com/repos/$${CI_REPO}/releases" -d @- | jq -r .html_url
